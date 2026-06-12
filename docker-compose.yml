@@ -1,0 +1,85 @@
+services:
+  # ── SQL Server ─────────────────────────────────────────────────
+  db:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: pipevolt_db
+    environment:
+      SA_PASSWORD: "${DB_PASSWORD}"
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: "Developer"
+    volumes:
+      - sqldata:/var/opt/mssql
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P '${DB_PASSWORD}' -Q 'SELECT 1' -No -C || exit 1"
+        ]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+    networks:
+      - pipevolt_net
+    restart: unless-stopped
+
+  # ── ASP.NET Core API (Build cục bộ) ───────────────────────────
+  api:
+    build:
+      context: ./PipeVolt
+      dockerfile: Dockerfile
+    image: pipevolt-api:latest
+    container_name: pipevolt_api
+    environment:
+      ASPNETCORE_ENVIRONMENT: Docker
+      ConnectionStrings__DefaultConnection: "Server=db,1433;Database=PipeVolt;User Id=sa;Password=${DB_PASSWORD};TrustServerCertificate=True;Connection Timeout=60;"
+      JWT__Key: "${JWT_KEY}"
+      JWT__Issuer: "PipeVoltAPI"
+      JWT__Audience: "PipeVoltClient"
+      JWT__ExpireMinutes: "60"
+      Google__ClientId: "${GOOGLE_CLIENT_ID}"
+      Google__ClientSecret: "${GOOGLE_CLIENT_SECRET}"
+      OpenAI__ApiKey: "${OPENAI_API_KEY}"
+      OpenAI__Model: "gpt-4o-mini"
+    volumes:
+      - uploads:/app/wwwroot/images
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - pipevolt_net
+    restart: unless-stopped
+
+  # ── React Frontend (Build cục bộ) ─────────────────────────────
+  fe:
+    build:
+      context: ./PipeVolt_fe
+      dockerfile: Dockerfile
+    image: pipevolt-fe:latest
+    container_name: pipevolt_fe
+    networks:
+      - pipevolt_net
+    restart: unless-stopped
+
+  # ── Nginx Reverse Proxy ─────────────────────────────────────────
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: pipevolt_nginx
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - fe
+      - api
+    networks:
+      - pipevolt_net
+    restart: unless-stopped
+
+networks:
+  pipevolt_net:
+    driver: bridge
+
+volumes:
+  sqldata:
+  uploads:
